@@ -40,22 +40,28 @@ class Telegram:
             print("[telegram] send failed:", e)
             return False
 
-    def _retry(self, text: str):
+    def _retry(self, text: str, on_result=None):
         for i, delay in enumerate(RETRY_DELAYS_S, 1):
             time.sleep(delay)
             if self._post(text):
                 print(f"[telegram] delivered on retry {i}")
+                if on_result:
+                    on_result(True, i)
                 return
         print("[telegram] gave up after retries:", text.replace("\n", " | "))
+        if on_result:
+            on_result(False, None)
 
-    def send(self, text: str) -> bool:
-        """True = delivered on the first try. On failure the message is retried in a daemon thread."""
+    def send(self, text: str, on_result=None) -> bool:
+        """True = delivered on the first try. On failure the message is retried in a
+        daemon thread; on_result(delivered, retry_attempt) then fires from that thread
+        with the eventual outcome (never called when the first try succeeded)."""
         if self.dry_run:
             print("[telegram:dry]", text.replace("\n", " | "))
             return True
         if self._post(text):
             return True
-        threading.Thread(target=self._retry, args=(text,), daemon=True).start()
+        threading.Thread(target=self._retry, args=(text, on_result), daemon=True).start()
         return False
 
 
@@ -76,13 +82,36 @@ class AlertEngine:
         if not force and now - self.last_sent.get((kind, box), 0) < COOLDOWN_S:
             return
         self.last_sent[(kind, box)] = now
-        ok = self.sender.send(text)
+        sent_ms = int(now * 1000)
+        ok = self.sender.send(text, on_result=self._correction(kind, box, text, trigger_ts, sent_ms))
         if self.on_sent:
-            self.on_sent(kind, box, text, int(now * 1000))
+            self.on_sent(kind, box, text, sent_ms)
         if self.log_path:                         # used by tools/metrics.py for the alert-latency metric
             with open(self.log_path, "a") as f:
-                f.write(json.dumps({"kind": kind, "box": box, "sent_ms": int(now * 1000),
+                f.write(json.dumps({"kind": kind, "box": box, "sent_ms": sent_ms,
                                     "trigger_ts": trigger_ts, "ok": ok, "text": text}, ensure_ascii=False) + "\n")
+
+    def _correction(self, kind, box, text, trigger_ts, sent_ms):
+        """Audit-log correction for a message delivered on a retry: the first record says
+        ok:false (first attempt failed), so append the eventual outcome under the same
+        sent_ms. tools/metrics.py measures only ok:true lines, so a delivered alert counts
+        exactly once; a crash before the retry finishes leaves the ok:false line, as before."""
+        if not self.log_path:
+            return None
+        log_path = self.log_path                  # narrowed local: closure can't re-narrow self.*
+
+        def _cb(delivered, attempt):
+            rec = {"kind": kind, "box": box, "sent_ms": sent_ms, "trigger_ts": trigger_ts,
+                   "ok": delivered, "text": text, "corrects_ms": sent_ms}
+            if delivered:
+                rec["retry_attempt"] = attempt
+            try:
+                with open(log_path, "a") as f:
+                    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            except OSError as e:
+                print("[telegram] could not log retry outcome:", e)
+
+        return _cb
 
     def on_record(self, r, rh_pred=None):
         nid, now = r.get("node_id"), time.time()
