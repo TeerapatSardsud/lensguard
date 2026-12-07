@@ -75,8 +75,11 @@ class Engine:
             if rec.get("event") == "fan" and rec.get("box") in self.fan_state:
                 self.fan_state[rec["box"]] = int(float(rec.get("value", 0)))
             for b in BOXES:
-                if f"fan_{b}" in rec:
-                    self.fan_state[b] = int(rec[f"fan_{b}"])
+                # repo convention is fan_box_A (simulator, features.py); gateway-latest's
+                # @msg heartbeat carries box_A_fan (shadow naming) — accept both.
+                for key in (f"fan_{b}", f"{b}_fan"):
+                    if key in rec:
+                        self.fan_state[b] = int(rec[key])
         self.recent.append(rec)
         while self.recent and (self.recent[-1].get("ts") or self.recent[-1]["rx_ms"]) - \
                 (self.recent[0].get("ts") or self.recent[0]["rx_ms"]) > KEEP_MS:
