@@ -40,7 +40,7 @@
 #define TEST_BOOT_BUTTON   // ลบบรรทัดนี้เมื่อทดสอบเสร็จ
 #define BTN_PIN 0          // ปุ่ม BOOT บนบอร์ด กดแล้วเป็น LOW
 
-#define FW_VERSION "1.0"
+#define FW_VERSION "1.1"
 
 struct AckMsg { uint32_t seq; };
 struct RxItem { uint8_t mac[6]; char data[200]; };
@@ -58,6 +58,7 @@ static bool fanCmd[2] = {false, false};   // last AI decision (logged + echoed t
 static const int FAN_PINS[2] = {FAN_PIN_A, FAN_PIN_B};
 static uint32_t fanOnAt[2] = {0, 0};
 static bool fanDirty = true;    // true = ต้องส่งสถานะพัดลมขึ้น shadow (เริ่มเป็น true เพื่อล้างค่าเก่าตอนบูต)
+static int lastFanReported[2] = {-1, -1};  // สถานะพัดลมล่าสุดที่ส่งขึ้น @msg แล้ว (-1 = ยังไม่เคยส่ง)
 static float    lastRh[2]      = {NAN, NAN};
 static uint32_t lastRhAt[2]    = {0, 0};
 static uint32_t manualUntil[2] = {0, 0};   // เวลาที่โหมดมือสิ้นสุด (0 = ไม่ได้อยู่ในโหมดมือ)
@@ -376,6 +377,27 @@ for (int i = 0; i < 2; i++)
     fd["box_A_fan"] = fanState(0);
     fd["box_B_fan"] = fanState(1);
     publishShadow(fs);
+    // Fan-state CHANGE events on @msg: the AI service + dashboard parse this exact
+    // format ({"node_id":"gateway","event":"fan","box":...,"value":...}) and update
+    // the fan badge and Events panel. Shadow alone is invisible to the @msg-mode
+    // service — that is why the dashboard badge stayed OFF while the fan ran.
+    // Only on real GPIO change; the 10 s @msg heartbeat re-syncs the badge so a
+    // dropped QoS0 event self-heals without spamming the Events panel.
+    for (int i = 0; i < 2; i++) {
+      int st = fanState(i);
+      if (st == lastFanReported[i]) continue;
+      lastFanReported[i] = st;
+      StaticJsonDocument<192> fe;
+      fe["node_id"] = "gateway";
+      fe["event"]   = "fan";
+      fe["box"]     = NODE_IDS[i];
+      fe["value"]   = st;
+      fe["ts"]      = nowMs();
+      char fbuf[192];
+      size_t fn = serializeJson(fe, fbuf, sizeof(fbuf));
+      if (mqtt.publish(TOPIC_DATA, (const uint8_t *)fbuf, fn))
+        Serial.printf("[fan] %s state=%d -> @msg event\n", NODE_IDS[i], st);
+    }
   }
   RxItem it;
   while (xQueueReceive(rxQueue, &it, 0) == pdTRUE) handleNodeMessage(it);
@@ -404,13 +426,15 @@ for (int i = 0; i < 2; i++)
     if (millis() > 120000UL) d["gw_mq135"] = readAdcAvg(MQ135_PIN);   // รออุ่นเครื่อง 2 นาที
     publishShadow(hb);
 
-    StaticJsonDocument<192> g;             // gateway heartbeat as a @msg record
+    StaticJsonDocument<256> g;             // gateway heartbeat as a @msg record
     g["node_id"] = "gateway";
     g["ts"] = nowMs();
     g["uptime_s"] = (uint32_t)(millis() / 1000);
     g["rssi"] = WiFi.RSSI();               // fills the dashboard gateway card (Wi-Fi row)
     g["free_heap"] = ESP.getFreeHeap();    // long-run robustness evidence
     g["buffered"] = (uint16_t)uxQueueMessagesWaiting(rxQueue);
+    g["box_A_fan"] = fanState(0);          // สถานะจริงที่ขา GPIO — re-sync ป้ายพัดลมบน dashboard ทุก 10 วิ
+    g["box_B_fan"] = fanState(1);          // (AI service + dashboard อ่านฟิลด์ fan_<box> จาก gateway record อยู่แล้ว)
     char gbuf[256];
     size_t gn = serializeJson(g, gbuf, sizeof(gbuf));
     if (mqtt.connected()) mqtt.publish(TOPIC_DATA, (const uint8_t *)gbuf, gn);
