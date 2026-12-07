@@ -11,7 +11,10 @@ import ssl
 import sys
 
 HOST = "mqtt.netpie.io"
-PORT_TLS = 1884
+# 1884 (the documented mqtts port) became unreachable from our networks ~Nov 26 2026 (TCP timeout from
+# both Pi hotspot and terra, all backends); 8883 serves the same broker with a public-CA cert
+# (CN=*.netpie.io) and was verified working Dec 7 2026 with a real MQTT CONNECT + live @msg delivery.
+PORT_TLS = int(os.environ.get("NETPIE_MQTT_PORT", "8883"))
 TOPIC_SHADOW = "@shadow/data/update"
 TOPIC_DATA = "@msg/lensguard/data"
 TOPIC_FAN = "@msg/lensguard/fan"
@@ -70,7 +73,12 @@ def make_client(prefix="NETPIE", host=HOST, port=PORT_TLS, tls=True, on_message=
     c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=cid)
     c.username_pw_set(tok, sec)
     if tls:
-        c.tls_set_context(pinned_context())
+        if port == 8883:
+            # 8883 serves a public-CA cert (CN=*.netpie.io, proper SAN) — standard verification,
+            # unlike 1884's private-CA cert which has no SAN and needs fingerprint pinning.
+            c.tls_set(cert_reqs=ssl.CERT_REQUIRED)
+        else:
+            c.tls_set_context(pinned_context())
 
     def _on_connect(client, userdata, flags, rc, props=None):
         print(f"[mqtt] connected to {host}:{port} rc={rc}")
