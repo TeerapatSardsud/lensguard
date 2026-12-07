@@ -24,7 +24,13 @@
 #define TOPIC_FAN_B "@msg/lensguard/fanB"
 #define FAN_PIN_A 26                 // KY-019 #1 
 #define FAN_PIN_B 27                 // KY-019 #2 
-#define FAN_MAX_ON_MS 300000UL       // timeout ปิดเองกันลืม 5 นาที
+// Fan safety envelope (M7). Keep these values in sync with common/protocol.h:
+//   FAN_MAX_ON_MS there is (30UL * 60 * 1000) — the same 30-minute cap the report
+//   and docs/test_plan.md quote. This build redefined it as 5 minutes, so the fan
+//   stopped and rested far more often than the safety rule we documented, and a
+//   run that should have proven "30 min on, 5 min rest" never did.
+#define FAN_MAX_ON_MS 1800000UL      // timeout ปิดเอง 30 นาที (M7) — ตรงกับ common/protocol.h
+#define FAN_REST_MS    300000UL      // ปิดแล้วพัก 5 นาทีก่อนอนุญาตให้เปิดใหม่ (M7)
 #define AUTO_FAN                     // ลบบรรทัดนี้ถ้าไม่ต้องการให้ gateway ตัดสินใจเอง
 #define RH_ON_PCT        55.0f       // RH >= ค่านี้ -> เปิดพัดลม
 #define RH_OFF_PCT       45.0f       // RH <= ค่านี้ -> ปิดพัดลม
@@ -64,6 +70,7 @@ static uint32_t lastRhAt[2]    = {0, 0};
 static uint32_t manualUntil[2] = {0, 0};   // เวลาที่โหมดมือสิ้นสุด (0 = ไม่ได้อยู่ในโหมดมือ)
 static uint32_t lastAiAt[2]    = {0, 0};
 static uint32_t fanOffAt[2]    = {0, 0};
+static uint32_t fanRestUntil[2] = {0, 0};   // M7: ห้ามเปิดซ้ำก่อนเวลานี้ (หลัง timeout)
 static uint32_t rxOk = 0, rxDup = 0;              // ตัวนับแพ็กเก็ตจากโหนด (ส่งขึ้น @msg heartbeat)
 static int fanState(int i) { return digitalRead(FAN_PINS[i]) == HIGH ? 1 : 0; }   // สถานะจริงที่ขา GPIO
 static OneWire owA(DS_A_PIN), owB(DS_B_PIN);
@@ -292,9 +299,12 @@ if (in.containsKey("rh")) { lastRh[idx] = in["rh"]; lastRhAt[idx] = millis(); }
   if (r.flags & 2) r.rh = in["rh"];
   sendRec(r);
 }
+static bool otaOn = false;      // also gates autoFanControl: fans stay off during an update
+static bool otaTried = false;
 #ifdef AUTO_FAN
 static void autoFanControl() {
   uint32_t now = millis();
+  if (otaOn) return;   // M7: ห้าม auto สั่งพัดลมระหว่างอัปเดตเฟิร์มแวร์
   for (int i = 0; i < 2; i++) {
     if (manualUntil[i] && (int32_t)(manualUntil[i] - now) > 0) continue;   // โหมดมือ: ไม่แตะ
     if (lastAiAt[i] && now - lastAiAt[i] < AI_ALIVE_MS) continue;          // AI คุมอยู่
@@ -307,15 +317,14 @@ static void autoFanControl() {
         driveFan(i, false, "fallback");
         Serial.printf("[auto] %s RH %.1f <= %.0f -> OFF\n", NODE_IDS[i], lastRh[i], RH_OFF_PCT);
       }
-    } else if (fresh && lastRh[i] >= RH_ON_PCT && now - fanOffAt[i] >= AUTO_RESTART_MS) {
+    } else if (fresh && lastRh[i] >= RH_ON_PCT && now - fanOffAt[i] >= AUTO_RESTART_MS &&
+               (int32_t)(fanRestUntil[i] - now) <= 0) {   // M7: ยังไม่พ้นเวลาพัก
       driveFan(i, true, "fallback");
       Serial.printf("[auto] %s RH %.1f >= %.0f -> ON\n", NODE_IDS[i], lastRh[i], RH_ON_PCT);
     }
   }
 }
 #endif
-static bool otaOn = false;
-static bool otaTried = false;
 // Fail closed: ArduinoOTA treats an empty password as "no auth", so an unset or
 // placeholder OTA_PASSWORD must disable OTA instead of leaving it open to the network.
 static bool otaPasswordUsable() {
@@ -382,12 +391,14 @@ void loop() {
   #ifdef TEST_BOOT_BUTTON
   bootButtonTest();
   #endif
-for (int i = 0; i < 2; i++)
+  for (int i = 0; i < 2; i++) {
     if (fanCmd[i] && millis() - fanOnAt[i] > FAN_MAX_ON_MS) {
       driveFan(i, false, "timeout");
-      Serial.printf("[fan] %s timeout -> OFF\n", NODE_IDS[i]);
+      Serial.printf("[fan] %s timeout -> OFF (%lus on)\n", NODE_IDS[i], (unsigned long)(FAN_MAX_ON_MS / 1000));
+      fanRestUntil[i] = millis() + FAN_REST_MS;   // M7: rest before any restart
     }
-    if (fanDirty && mqtt.connected()) {      // ส่งสถานะขึ้น shadow ทันทีที่เปลี่ยน
+  }
+  if (fanDirty && mqtt.connected()) {      // ส่งสถานะขึ้น shadow ทันทีที่เปลี่ยน
     fanDirty = false;
     StaticJsonDocument<96> fs;
     JsonObject fd = fs.createNestedObject("data");

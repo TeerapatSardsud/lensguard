@@ -20,7 +20,7 @@ report mean / min / max (`tools/metrics.py` prints them). Keep failed attempts t
 | E1 | Lid left open | Open lid > 2 min | one "ฝาเปิดค้าง" alert, not repeated every reading | |
 | E2 | Door bounce | Tap the lid quickly 5× | no flood of packets; final state correct (50 ms debounce) | |
 | E3 | Duplicate packet | Shield gateway briefly so ACKs are lost | node retries (`tries>1`), no duplicate seq in `live.jsonl` | |
-| E4 | Fan safety timeout | Keep box humid so fan runs | fan OFF after 30 min, 5 min cool-down, `fan` event `timeout` | |
+| E4 | Fan safety timeout | Keep box humid so fan runs | fan OFF after 30 min, 5 min cool-down (`FAN_REST_MS`), `fan` event `timeout`; a restart before the rest elapses is a fail | |
 | E5 | Saturated silica | Use already-wet silica gel | `silica` event + Telegram "เปลี่ยน/อบซิลิกาเจล" | |
 | E6 | 3rd node (scalability) | Flash a spare board with `NODE_ID="box_C"` or run a simulated node | gateway forwards it, dashboard key `box_C_rh` appears | |
 
