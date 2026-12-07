@@ -260,7 +260,7 @@ const I18N = {
     "sensor.label": "เซ็นเซอร์", "sensor.bad": "อ่านค่าไม่ได้",
     "brand.sub": "ตู้ควบคุมความชื้นอัจฉริยะ",
     "box.label": "กล่อง {n}", "gw.title": "เกตเวย์", "gw.last_known": "ออฟไลน์ · ค่าล่าสุด {ago}",
-    "gw.ambient": "อุณหภูมิภายนอก", "gw.exc": "ดีมาก", "gw.good": "ดี", "gw.fair": "พอใช้", "gw.weak": "อ่อน",
+    "gw.ambient": "อุณหภูมิภายนอก", "gw.ref": "อุณหภูมิอ้างอิงตู้ A/B", "gw.exc": "ดีมาก", "gw.good": "ดี", "gw.fair": "พอใช้", "gw.weak": "อ่อน",
     "gw.uptime": "เวลาทำงานต่อเนื่อง", "gw.buffer": "ข้อมูลรอส่ง", "gw.items": "{n} รายการ",
     "gw.rx": "แพ็กเก็ตที่รับ (ซ้ำ)", "gw.model": "โมเดล AI",
     "gw.uptime_last": "เวลาทำงานตอนติดต่อได้", "gw.stale_note": "ค่าที่เห็นเป็นค่าล่าสุดที่รับได้เมื่อ {at} ไม่ใช่ค่าสด · สัญญาณ Wi-Fi ที่ยังขึ้นว่าดีคือค่าที่วัดได้ตอนนั้น",
@@ -307,7 +307,7 @@ const I18N = {
     "sensor.label": "Sensor", "sensor.bad": "Sensor read failed",
     "brand.sub": "Smart Dry Cabinet",
     "box.label": "Box {n}", "gw.title": "Gateway", "gw.last_known": "Offline · last known {ago}",
-    "gw.ambient": "Ambient temperature", "gw.exc": "Excellent", "gw.good": "Good", "gw.fair": "Fair", "gw.weak": "Weak",
+    "gw.ambient": "Ambient temperature", "gw.ref": "Cabinet ref A/B", "gw.exc": "Excellent", "gw.good": "Good", "gw.fair": "Fair", "gw.weak": "Weak",
     "gw.uptime": "Uptime", "gw.buffer": "Queued readings", "gw.items": "{n} pending",
     "gw.rx": "Packets received (duplicates)", "gw.model": "AI model",
     "gw.uptime_last": "Uptime at last contact", "gw.stale_note": "These are the last readings received at {at}, not live. The Wi-Fi figure was good at that moment and may have changed since.",
@@ -463,15 +463,22 @@ function systemCard(st) {
       g.online ? t("status.online")
                : t("gw.last_known", { ago: ago(g.rx_ms ? st.server_now_ms - g.rx_ms : null) }))));
   const rssi = g.rssi, q = !rssi ? "–" : rssi > -60 ? t("gw.exc") : rssi > -70 ? t("gw.good") : rssi > -80 ? t("gw.fair") : t("gw.weak");
-  const rows = [
-    [t("gw.ambient"), g.temp_out == null ? "–" : fmt1(g.temp_out) + " °C"],
+  // Temperature row: a real ambient sensor when the firmware has one (original gateway);
+  // else the DS18B20 cabinet refs (gateway-latest, FW 1.2+); else hide the row —
+  // a permanent dash next to live rows reads as a broken sensor.
+  const refA = g.box_A_temp_ref, refB = g.box_B_temp_ref;
+  const rows = [];
+  if (g.temp_out != null) rows.push([t("gw.ambient"), fmt1(g.temp_out) + " °C"]);
+  else if (refA != null || refB != null)
+    rows.push([t("gw.ref"), [refA, refB].filter((v) => v != null).map(fmt1).join(" / ") + " °C"]);
+  rows.push(
     ["Wi-Fi", rssi ? `${q} (${rssi} dBm)` : "–"],
     // offline: uptime_s is a value frozen at the last contact, not a live counter
     [t(g.online ? "gw.uptime" : "gw.uptime_last"), g.uptime_s == null ? "–" : dur(g.uptime_s * 1000)],
     [t("gw.buffer"), g.buffered == null ? "–" : t("gw.items", { n: g.buffered })],
     [t("gw.rx"), g.rx_ok == null ? "–" : `${g.rx_ok} (${g.rx_dup || 0})`],
     [t("gw.model"), st.model || t("gw.nomodel")],
-  ];
+  );
   if (st.extra_nodes && st.extra_nodes.length) rows.push([t("gw.nodes"), st.extra_nodes.join(", ")]);
   const sys = el("div", { class: "rows" });
   for (const [k, v] of rows) sys.append(el("div", { class: "row" }, el("span", {}, k), el("b", {}, v)));

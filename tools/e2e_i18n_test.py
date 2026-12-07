@@ -443,6 +443,36 @@ def main():
         check("no hardcoded Thai left in EN mode", not THAI.search(stripped),
               repr(THAI.search(stripped).group(0) if THAI.search(stripped) else ""))
 
+        # gateway temperature row: ambient sensor wins; else DS18B20 cabinet refs;
+        # else the row is hidden (a permanent dash reads as a broken sensor).
+        # Runs after the offline-gateway checks and before the reload below restores
+        # the fixture, so the mutation cannot leak into later sections.
+        gw_rows_ref = page.evaluate("""(() => {
+          state.gateway = { online: true, rx_ms: state.server_now_ms, rssi: -55,
+                            uptime_s: 600, buffered: 0, rx_ok: 100, rx_dup: 1,
+                            box_A_temp_ref: 34.6, box_B_temp_ref: 34.2 };
+          render(state);
+          return [...document.querySelectorAll('#cards .gw .row')]
+            .map(r => [r.querySelector('span').textContent, r.querySelector('b').textContent]);
+        })()""")
+        check("gateway row shows cabinet refs when no ambient sensor",
+              any(lbl == "Cabinet ref A/B" and val == "34.6 / 34.2 °C" for lbl, val in gw_rows_ref),
+              str(gw_rows_ref))
+        check("no dead ambient dash when temp_out is absent",
+              not any(lbl == "Ambient temperature" for lbl, _ in gw_rows_ref), str(gw_rows_ref))
+        check("TH dict has the cabinet-ref label",
+              page.evaluate("I18N.th['gw.ref']") == "อุณหภูมิอ้างอิงตู้ A/B",
+              page.evaluate("I18N.th['gw.ref']"))
+        gw_rows_none = page.evaluate("""(() => {
+          delete state.gateway.box_A_temp_ref; delete state.gateway.box_B_temp_ref;
+          render(state);
+          return [...document.querySelectorAll('#cards .gw .row')]
+            .map(r => r.querySelector('span').textContent);
+        })()""")
+        check("temperature row hidden when the gateway has no temp data at all",
+              "Cabinet ref A/B" not in gw_rows_none and "Ambient temperature" not in gw_rows_none
+              and "Wi-Fi" in gw_rows_none, str(gw_rows_none))
+
         page.mouse.move(box["x"] + box["width"] * 0.80, box["y"] + box["height"] * 0.4)
         page.wait_for_timeout(300)
         tip_en = page.locator("#tip").inner_text()
