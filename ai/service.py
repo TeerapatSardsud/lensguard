@@ -46,6 +46,18 @@ KEEP_MS = 90 * 60_000          # history kept in memory (features need 16 min)
 MIN_PLAUSIBLE_TS_MS = 1_600_000_000_000   # 2020-09-14
 
 
+def _sensor_plausible(rh, temp):
+    """DHT22 read failures can emit rh=0/temp=0 while still carrying valid=1 (seen on
+    box_B across node reboots 2026-12-07). A dry cabinet never reads rh <= 2 / >= 99
+    or temp outside -20..80 C; ingest and preload flip such records to valid=0, which
+    dashboard.py and features.py already honour (sensor values skipped, door/rx kept)."""
+    if rh is not None and not 2 < rh < 99:
+        return False
+    if temp is not None and not -20 < temp < 80:
+        return False
+    return True
+
+
 class Engine:
     def __init__(self, bundle, publish, alerts, log_dir=None, dashboard=None):
         self.bundle, self.publish, self.alerts, self.dashboard = bundle, publish, alerts, dashboard
@@ -68,6 +80,10 @@ class Engine:
         _ts = rec.get("ts")
         if _ts and _ts < MIN_PLAUSIBLE_TS_MS:      # millis-fallback boot ts -> use receive time
             rec["ts"] = rec["rx_ms"]
+        if rec.get("valid", 1) and not _sensor_plausible(rec.get("rh"), rec.get("temp")):
+            rec["valid"] = 0                       # DHT22 read failure (0/0) must not reach charts/features
+            print(f"[ingest] {rec.get('node_id')}: implausible rh={rec.get('rh')} "
+                  f"temp={rec.get('temp')} -> valid=0")
         if self.clock:
             self.clock.correct(rec)                          # fast/skewed gateway clock -> real timeline
             if self.clock.just_activated:
@@ -134,6 +150,8 @@ class Engine:
             if r["rx_ms"] < since_rx:
                 continue
             r = dict(r)
+            if r.get("valid", 1) and not _sensor_plausible(r.get("rh"), r.get("temp")):
+                r["valid"] = 0                      # stale 0/0 DHT22 lines already in the log
             ts = r.get("ts")
             # same physically-impossible-clock clamp the dashboard applies
             if ts and ts - r["rx_ms"] > 10 * 60_000:
@@ -253,6 +271,67 @@ def selftest(bundle, minutes=360):
     assert snap["boxes"]["box_B"]["pred"] and snap["alerts"], "dashboard missing prediction/alerts"
     print(f"dashboard: page {len(page)} B, {len(snap['boxes']['box_A']['series'])} points/box, "
           f"{len(snap['alerts'])} alerts")
+    # sensor plausibility: DHT22 read failures (rh=0/temp=0 with valid=1 on the wire, seen on
+    # box_B across node reboots 2026-12-07) must be flipped to valid=0 at ingest and preload;
+    # dashboard.py and features.py already skip valid=0 values.
+    import tempfile
+    bad_line = json.dumps({"node_id": "box_B", "rx_ms": 1_767_225_600_000, "ts": 1_767_225_600_000,
+                           "rh": 0, "temp": 0, "valid": 1})
+    good_line = json.dumps({"node_id": "box_B", "rx_ms": 1_767_225_606_000, "ts": 1_767_225_606_000,
+                            "rh": 55.2, "temp": 31.0, "valid": 1})
+    with tempfile.TemporaryDirectory() as td:
+        p = os.path.join(td, "live.jsonl")
+        with open(p, "w") as f:
+            f.write(bad_line + "\n" + good_line + "\n")
+        eng3 = Engine(None, publish=lambda c: None,
+                      alerts=AlertEngine(Telegram(dry_run=True), door_after_s=10**9), log_dir=td)
+        eng3.preload(p)
+        by_rx = {r["rx_ms"]: r for r in eng3.recent}
+        assert by_rx[1_767_225_600_000]["valid"] == 0, "preload must flip a 0/0 DHT22 record to valid=0"
+        assert by_rx[1_767_225_606_000]["valid"] == 1, "preload must keep a plausible record valid"
+        eng3.ingest({"node_id": "box_B", "ts": 1_767_225_612_000, "rh": 0, "temp": 0, "valid": 1},
+                    rx_ms=1_767_225_612_000)
+        assert eng3.recent[-1]["valid"] == 0, "ingest must flip a 0/0 DHT22 record to valid=0"
+        written = [json.loads(l) for l in open(p)][-1]
+        assert written["valid"] == 0, "the flipped record is what lands in live.jsonl"
+    # retry correction: a first-attempt failure that the retry delivers must end up ok:true
+    # in the audit log — tools/metrics.py counts only ok:true lines, so a delivered alert is
+    # measured exactly once instead of showing a stale ok:false forever.
+    import alerts as alerts_mod
+    posts = {"n": 0}
+
+    def flaky_post(text):
+        posts["n"] += 1
+        return posts["n"] > 1                      # first attempt fails, first retry succeeds
+
+    tg = Telegram(token="t", chat_id="c")
+    tg._post = flaky_post
+    old_delays = alerts_mod.RETRY_DELAYS_S
+    alerts_mod.RETRY_DELAYS_S = (0.01,)
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            alog = os.path.join(td, "alerts.jsonl")
+            ae = AlertEngine(tg, door_after_s=10**9, log_path=alog)
+            ae._fire("door_open", "box_A", "retry-log test", trigger_ts=1_767_225_600_000)
+            recs = []
+            for _ in range(300):
+                time.sleep(0.01)
+                try:
+                    recs = [json.loads(l) for l in open(alog).read().splitlines() if l.strip()]
+                except ValueError:
+                    continue                       # read caught mid-append
+                if len(recs) >= 2:
+                    break
+            assert len(recs) == 2, f"expected first-attempt + correction lines, got {recs}"
+            assert recs[0]["ok"] is False and "corrects_ms" not in recs[0], \
+                "first line must record the failed attempt"
+            assert recs[1]["ok"] is True and recs[1]["retry_attempt"] == 1, \
+                "retry delivery must append ok:true"
+            assert recs[1]["corrects_ms"] == recs[0]["sent_ms"], \
+                "correction must reference the original record"
+    finally:
+        alerts_mod.RETRY_DELAYS_S = old_delays
+    print("plausibility + retry-correction unit checks ok")
     print("selftest ok")
 
 
