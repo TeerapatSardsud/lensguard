@@ -315,9 +315,21 @@ static void autoFanControl() {
 }
 #endif
 static bool otaOn = false;
-static void startOta() {
+static bool otaTried = false;
+// Fail closed: ArduinoOTA treats an empty password as "no auth", so an unset or
+// placeholder OTA_PASSWORD must disable OTA instead of leaving it open to the network.
+static bool otaPasswordUsable() {
+  return strlen(OTA_PASSWORD) > 0
+      && strcmp(OTA_PASSWORD, "change-me") != 0
+      && strcmp(OTA_PASSWORD, "your_OTA_Password") != 0;
+}
+static bool startOta() {
+  if (!otaPasswordUsable()) {
+    Serial.println("[ota] OTA_PASSWORD unset or placeholder in secrets.h -> OTA disabled");
+    return false;
+  }
   ArduinoOTA.setHostname("lensguard-gateway");
-  ArduinoOTA.setPassword("your_OTA_Password");
+  ArduinoOTA.setPassword(OTA_PASSWORD);
   ArduinoOTA.onStart([]() {
     for (int i = 0; i < 2; i++) digitalWrite(FAN_PINS[i], LOW);   // ปิดพัดลมก่อนอัปเดต
     Serial.println("[ota] start");
@@ -326,6 +338,7 @@ static void startOta() {
   ArduinoOTA.onError([](ota_error_t e) { Serial.printf("[ota] error %u\n", (unsigned)e); });
   ArduinoOTA.begin();
   Serial.println("[ota] ready");
+  return true;
 }
 
 void setup() {
@@ -358,7 +371,7 @@ void setup() {
 
 void loop() {
   ensureWifi();
-   if (!otaOn && WiFi.status() == WL_CONNECTED) { startOta(); otaOn = true; }
+   if (!otaTried && WiFi.status() == WL_CONNECTED) { otaTried = true; otaOn = startOta(); }
   if (otaOn) ArduinoOTA.handle();
   ensureMqtt();
   mqtt.loop();
