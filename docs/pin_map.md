@@ -41,6 +41,27 @@ GPIO26/27 ─ 100Ω ─ Gate ─┬─ 10kΩ ─ GND
 - Use the voltage of the fan you actually bought (check the label). If the fan is 5 V, USB 5 V is fine; if 12 V, use a separate 12 V adapter and **join the grounds**.
 - Logic-level MOSFET is required (3.3 V gate drive). A plain IRF540 may not switch fully.
 
+## Gateway-latest — the build that actually runs on the board
+
+`gateway-latest/` is a separate variant from `gateway/` above (own `platformio.ini`, firmware `FW_VERSION "1.2"`).
+It is the firmware Oat's box currently runs, and its pin set **differs from `gateway/`** — reading only the table
+above will mis-wire a gateway-latest board:
+
+| Signal | `gateway/` (original) | **`gateway-latest/` (running)** | Notes |
+|---|---|---|---|
+| DS18B20 | GPIO16, **one** probe published as outside temperature | **GPIO25 (cabinet A) + GPIO4 (cabinet B)** — two probes, published as `box_A_temp_ref` / `box_B_temp_ref` | gateway-latest has **no ambient sensor**. The two probes are per-cabinet reference thermometers; the dashboard shows them as "อุณหภูมิอ้างอิงตู้ A/B" and hides the ambient row when neither exists. This is why `temp_out` reads "–". |
+| LDR | GPIO34, single | **GPIO32 (A) + GPIO34 (B)** | published as `box_A_ldr` / `box_B_ldr`, each mapped 0–100% |
+| MQ-135 | GPIO35 | GPIO35 | unchanged; published as `gw_mq135`, suppressed for the first 2 min (heater warm-up) |
+| Fan A / B | GPIO26 / GPIO27 via **MOSFET gate** | GPIO26 / GPIO27 via **KY-019 relay module**, **active-HIGH** | `driveFan()` writes `HIGH = on`. A relay module is not a MOSFET: no gate resistor, no pull-down, and the module's own VCC/GND must be wired. Do **not** reuse the low-side MOSFET schematic below for a gateway-latest board. |
+| Status button | — | GPIO0 (BOOT), `TEST_BOOT_BUTTON` | manual fan test; undefine before shipping |
+
+Fan numbering matches on both variants (`FAN_PINS[0]` = box_A = GPIO26), so the 2-wire fan cables are interchangeable.
+
+**Fan safety timeout differs between variants.** `common/protocol.h` defines `FAN_MAX_ON_MS` as
+`30UL * 60 * 1000` (30 min) and `docs/test_plan.md` tests that value, but `gateway-latest/src/main.cpp` used to
+redefine it locally as 5 min. It now matches the shared 30-minute cap and also enforces the 5-minute rest
+(`FAN_REST_MS`) before a fan may restart after a timeout. If you change one, change `common/protocol.h` too.
+
 ## Box layout (sealed plastic box)
 - Air must circulate **inside** the box: fan + silica gel container in one corner, sensor on the opposite side (not directly in the fan's airflow).
 - Leave **no** opening to the outside: pass wires through a small hole sealed with hot glue/silicone.
