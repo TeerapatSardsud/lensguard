@@ -39,6 +39,11 @@ A first version exists (cards per box, RH chart with fan strip, table view, aler
 read it, adjust wording/layout with real users (photo club), and explain it in Q&A. NETPIE Freeboard is optional now;
 the Feed (step 2 above) is still needed as cloud storage (M5).
 
+**User-facing guide: [`docs/dashboard_usage.md`](dashboard_usage.md)** — written for the person using the
+cabinet (what each card means, every fan-reason label, what to do per alert, known limitations). Give this
+to the photo club rather than explaining the page verbally; it is also the answer sheet for "what does
+'กฎสำรองของเกตเวย์' mean" in Q&A.
+
 ## 3. Telegram (owner: cloud/dashboard) — DONE 2026-11-10: @Lensguardbot → group "Lensguard"
 Follow the header of `tools/telegram_test.py` (BotFather → token → chat id → test message). Put both values in `.env`.
 Add the bot to the group chat so everyone sees the alerts.
