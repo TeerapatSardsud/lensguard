@@ -67,8 +67,10 @@ class Dashboard:
                         self.fan[r["box"]] = int(float(r.get("value", 0)))
                     return
                 for b in self.boxes:
-                    if f"fan_{b}" in r:
-                        self.fan[b] = int(r[f"fan_{b}"])
+                    # fan_box_A (repo/simulator convention) or box_A_fan (gateway-latest heartbeat)
+                    for key in (f"fan_{b}", f"{b}_fan"):
+                        if key in r:
+                            self.fan[b] = int(r[key])
                 self.latest[nid] = r
                 return
             if nid not in self.hist:
