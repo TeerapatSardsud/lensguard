@@ -252,7 +252,7 @@ const I18N = {
     "rh.none": "ไม่มีข้อมูล", "rh.mold": "ชื้นเกิน เสี่ยงเชื้อรา", "rh.fan": "ความชื้นถึงเกณฑ์เปิดพัดลม",
     "rh.watch": "ความชื้นเริ่มสูง ควรเฝ้าดู", "rh.good": "ความชื้นอยู่ในเกณฑ์ดี", "rh.offline": "ไม่ได้รับข้อมูล",
     "why.ai": "คำสั่งจาก AI", "why.fallback": "กฎสำรองของเกตเวย์", "why.timeout": "ครบ 30 นาที พัดลมหยุดพัก",
-    "why.no_data": "ไม่มีข้อมูลจากกล่อง", "why.ota": "กำลังอัปเดตเฟิร์มแวร์",
+    "why.no_data": "ไม่มีข้อมูลจากกล่อง", "why.ota": "กำลังอัปเดตเฟิร์มแวร์", "why.manual": "สั่งจากปุ่ม/สวิตช์", "why.boot": "บูตเกตเวย์ — สถานะพัดลมปัจจุบัน",
     "door.open": "เปิด", "door.closed": "ปิด",
     "stat.temp": "อุณหภูมิ", "stat.door": "ฝากล่อง", "stat.fan": "พัดลม",
     "ai.pred": "AI คาดการณ์อีก 10 นาที", "ai.pred_stale": "AI คาดการณ์ล่าสุด (ข้อมูลเก่า)", "ai.warming": "ยังคาดการณ์ไม่ได้ ต้องมีข้อมูลอย่างน้อย 16 นาที",
@@ -298,7 +298,7 @@ const I18N = {
     "rh.none": "No data", "rh.mold": "Too humid — mold risk", "rh.fan": "Humidity above fan-on threshold",
     "rh.watch": "Humidity rising — monitor", "rh.good": "Humidity within target range", "rh.offline": "No recent data",
     "why.ai": "AI command", "why.fallback": "Gateway fallback rule", "why.timeout": "30-min limit — fan resting",
-    "why.no_data": "No data from the box", "why.ota": "Firmware update in progress",
+    "why.no_data": "No data from the box", "why.ota": "Firmware update in progress", "why.manual": "Manual button/switch", "why.boot": "Gateway boot — current fan state",
     "door.open": "Open", "door.closed": "Closed",
     "stat.temp": "Temperature", "stat.door": "Door", "stat.fan": "Fan",
     "ai.pred": "AI forecast (next 10 min)", "ai.pred_stale": "Last AI forecast (based on older data)",
@@ -334,8 +334,8 @@ function t(key, subs) {
   if (subs) for (const [k, v] of Object.entries(subs)) s = s.replaceAll("{" + k + "}", v);
   return s;
 }
-const FAN_WHY_KEY = { ai: "why.ai", fallback: "why.fallback", timeout: "why.timeout", no_data: "why.no_data", ota: "why.ota" };
-const why = (d) => (FAN_WHY_KEY[d] ? t(FAN_WHY_KEY[d]) : d);
+const FAN_WHY_KEY = { ai: "why.ai", fallback: "why.fallback", timeout: "why.timeout", no_data: "why.no_data", ota: "why.ota", manual: "why.manual", boot: "why.boot" };
+const why = (d) => (FAN_WHY_KEY[d] ? t(FAN_WHY_KEY[d]) : (d || "–"));
 function applyLang() {
   document.documentElement.lang = lang;
   for (const n of document.querySelectorAll("[data-i18n]")) n.textContent = t(n.dataset.i18n);
