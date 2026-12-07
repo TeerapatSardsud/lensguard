@@ -299,9 +299,12 @@ if (in.containsKey("rh")) { lastRh[idx] = in["rh"]; lastRhAt[idx] = millis(); }
   if (r.flags & 2) r.rh = in["rh"];
   sendRec(r);
 }
+static bool otaOn = false;      // also gates autoFanControl: fans stay off during an update
+static bool otaTried = false;
 #ifdef AUTO_FAN
 static void autoFanControl() {
   uint32_t now = millis();
+  if (otaOn) return;   // M7: ห้าม auto สั่งพัดลมระหว่างอัปเดตเฟิร์มแวร์
   for (int i = 0; i < 2; i++) {
     if (manualUntil[i] && (int32_t)(manualUntil[i] - now) > 0) continue;   // โหมดมือ: ไม่แตะ
     if (lastAiAt[i] && now - lastAiAt[i] < AI_ALIVE_MS) continue;          // AI คุมอยู่
@@ -322,8 +325,6 @@ static void autoFanControl() {
   }
 }
 #endif
-static bool otaOn = false;
-static bool otaTried = false;
 // Fail closed: ArduinoOTA treats an empty password as "no auth", so an unset or
 // placeholder OTA_PASSWORD must disable OTA instead of leaving it open to the network.
 static bool otaPasswordUsable() {
