@@ -38,6 +38,12 @@ import netpie                                     # noqa: E402
 
 BOXES = ("box_A", "box_B")
 KEEP_MS = 90 * 60_000          # history kept in memory (features need 16 min)
+# Anything older is a millis-fallback clock (gateway boots before SNTP syncs stamp
+# ts≈0..60000), never a real timestamp. One such record makes features.py's minute
+# grid span decades (reindex min->max) = ~30M rows per predict — GB-scale RSS and a
+# wedged service. Observed live 2026-12-07: 3.3 GB + pinned CPU after every gateway
+# reboot. Clamp it to the receive time instead.
+MIN_PLAUSIBLE_TS_MS = 1_600_000_000_000   # 2020-09-14
 
 
 class Engine:
@@ -59,6 +65,9 @@ class Engine:
     def ingest(self, rec, rx_ms=None):
         rec = dict(rec)
         rec["rx_ms"] = rx_ms if rx_ms is not None else int(time.time() * 1000)
+        _ts = rec.get("ts")
+        if _ts and _ts < MIN_PLAUSIBLE_TS_MS:      # millis-fallback boot ts -> use receive time
+            rec["ts"] = rec["rx_ms"]
         if self.clock:
             self.clock.correct(rec)                          # fast/skewed gateway clock -> real timeline
             if self.clock.just_activated:
@@ -128,6 +137,8 @@ class Engine:
             ts = r.get("ts")
             # same physically-impossible-clock clamp the dashboard applies
             if ts and ts - r["rx_ms"] > 10 * 60_000:
+                r["ts"] = r["rx_ms"]
+            if ts and ts < MIN_PLAUSIBLE_TS_MS:    # millis-fallback boot ts from live.jsonl
                 r["ts"] = r["rx_ms"]
             if self.recent and r.get("ts") and (r["ts"] < self.recent[-1].get("ts") or 0):
                 continue
