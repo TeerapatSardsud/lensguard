@@ -40,7 +40,7 @@
 #define TEST_BOOT_BUTTON   // ลบบรรทัดนี้เมื่อทดสอบเสร็จ
 #define BTN_PIN 0          // ปุ่ม BOOT บนบอร์ด กดแล้วเป็น LOW
 
-#define FW_VERSION "1.1"
+#define FW_VERSION "1.2"
 
 struct AckMsg { uint32_t seq; };
 struct RxItem { uint8_t mac[6]; char data[200]; };
@@ -64,6 +64,7 @@ static uint32_t lastRhAt[2]    = {0, 0};
 static uint32_t manualUntil[2] = {0, 0};   // เวลาที่โหมดมือสิ้นสุด (0 = ไม่ได้อยู่ในโหมดมือ)
 static uint32_t lastAiAt[2]    = {0, 0};
 static uint32_t fanOffAt[2]    = {0, 0};
+static uint32_t rxOk = 0, rxDup = 0;              // ตัวนับแพ็กเก็ตจากโหนด (ส่งขึ้น @msg heartbeat)
 static int fanState(int i) { return digitalRead(FAN_PINS[i]) == HIGH ? 1 : 0; }   // สถานะจริงที่ขา GPIO
 static OneWire owA(DS_A_PIN), owB(DS_B_PIN);
 static DallasTemperature dsA(&owA), dsB(&owB);
@@ -74,8 +75,10 @@ static int readAdcAvg(int pin) {          // เฉลี่ย 8 ครั้�
   return (int)(s / 8);
 }
 
-static void driveFan(int i, bool on) {
+static const char *lastFanWhy[2] = {"boot", "boot"};   // เหตุผลล่าสุดที่พัดลมเปลี่ยนสถานะ (ส่งเป็น detail ใน fan event)
+static void driveFan(int i, bool on, const char *why) {
   fanCmd[i] = on;
+  lastFanWhy[i] = why;
    if (on  && !fanState(i)) fanOnAt[i]  = millis();   // เปิดซ้ำไม่รีเซ็ตเวลา timeout
    if (!on &&  fanState(i)) fanOffAt[i] = millis();
   digitalWrite(FAN_PINS[i], on ? HIGH : LOW);   // KY-019 เป็น active-high
@@ -89,13 +92,13 @@ static void bootButtonTest() {
   uint32_t now = millis();
   if (down && !wasDown) { downAt = now; longDone = false; }
   if (down && !longDone && now - downAt >= 1000) {            // กดค้าง: สลับพัดลม B
-    driveFan(1, !fanState(1));
+    driveFan(1, !fanState(1), "manual");
      manualUntil[1] = millis() + MANUAL_HOLD_MS;
     Serial.printf("[btn] fan B -> %s\n", fanState(1) ? "ON" : "OFF");
     longDone = true;
   }
   if (!down && wasDown && !longDone && now - downAt >= 30) {  // กดสั้น: สลับพัดลม A
-    driveFan(0, !fanState(0));
+    driveFan(0, !fanState(0), "manual");
     manualUntil[0] = millis() + MANUAL_HOLD_MS;
     Serial.printf("[btn] fan A -> %s\n", fanState(0) ? "ON" : "OFF");
   }
@@ -127,7 +130,7 @@ static void onFanCommand(char *topic, uint8_t *payload, unsigned len) {
     Serial.printf("[mqtt] %s <= %s\n", topic, b);
     int v = parseOnOff(b);
     if (v >= 0) {
-      driveFan(idx, v != 0);
+      driveFan(idx, v != 0, "manual");
       manualUntil[idx] = millis() + MANUAL_HOLD_MS;
       Serial.printf("[fan] %s <= dashboard %s\n", NODE_IDS[idx], v ? "ON" : "OFF");
     }
@@ -139,7 +142,7 @@ static void onFanCommand(char *topic, uint8_t *payload, unsigned len) {
   int v = d["fan"] | -1;
   for (int i = 0; i < 2; i++)
     if (strcmp(id, NODE_IDS[i]) == 0 && v >= 0) {
-        driveFan(i, v != 0);
+        driveFan(i, v != 0, "ai");
         lastAiAt[i] = millis();
       const char *pred = (const char *)(d["pred"] | "?");
       Serial.printf("[fan] %s <= AI cmd %s (pred=%s)\n", id, fanCmd[i] ? "ON" : "OFF", pred);
@@ -275,8 +278,9 @@ static void handleNodeMessage(const RxItem &it) {
   AckMsg ack = {seq};
   esp_now_send(it.mac, (uint8_t *)&ack, sizeof(ack));
 
-  if (seq == lastSeq[idx]) return;
+  if (seq == lastSeq[idx]) { rxDup++; return; }
   lastSeq[idx] = seq;
+  rxOk++;
 if (in.containsKey("rh")) { lastRh[idx] = in["rh"]; lastRhAt[idx] = millis(); }
   Serial.printf("[rx] %s seq=%u type=%s\n", id, (unsigned)seq, (const char *)(in["type"] | "?"));
 
@@ -297,14 +301,14 @@ static void autoFanControl() {
     bool fresh = lastRhAt[i] && (now - lastRhAt[i] < RH_STALE_MS) && !isnan(lastRh[i]);
     if (fanState(i)) {                                    // กำลังเปิด
       if (!fresh) {
-        driveFan(i, false);
+        driveFan(i, false, "fallback");
         Serial.printf("[auto] %s no fresh RH -> OFF\n", NODE_IDS[i]);
       } else if (lastRh[i] <= RH_OFF_PCT) {
-        driveFan(i, false);
+        driveFan(i, false, "fallback");
         Serial.printf("[auto] %s RH %.1f <= %.0f -> OFF\n", NODE_IDS[i], lastRh[i], RH_OFF_PCT);
       }
     } else if (fresh && lastRh[i] >= RH_ON_PCT && now - fanOffAt[i] >= AUTO_RESTART_MS) {
-      driveFan(i, true);
+      driveFan(i, true, "fallback");
       Serial.printf("[auto] %s RH %.1f >= %.0f -> ON\n", NODE_IDS[i], lastRh[i], RH_ON_PCT);
     }
   }
@@ -367,7 +371,7 @@ void loop() {
   #endif
 for (int i = 0; i < 2; i++)
     if (fanCmd[i] && millis() - fanOnAt[i] > FAN_MAX_ON_MS) {
-      driveFan(i, false);
+      driveFan(i, false, "timeout");
       Serial.printf("[fan] %s timeout -> OFF\n", NODE_IDS[i]);
     }
     if (fanDirty && mqtt.connected()) {      // ส่งสถานะขึ้น shadow ทันทีที่เปลี่ยน
@@ -392,6 +396,7 @@ for (int i = 0; i < 2; i++)
       fe["event"]   = "fan";
       fe["box"]     = NODE_IDS[i];
       fe["value"]   = st;
+      fe["detail"]  = lastFanWhy[i] ? lastFanWhy[i] : "boot";
       fe["ts"]      = nowMs();
       char fbuf[192];
       size_t fn = serializeJson(fe, fbuf, sizeof(fbuf));
@@ -426,7 +431,7 @@ for (int i = 0; i < 2; i++)
     if (millis() > 120000UL) d["gw_mq135"] = readAdcAvg(MQ135_PIN);   // รออุ่นเครื่อง 2 นาที
     publishShadow(hb);
 
-    StaticJsonDocument<256> g;             // gateway heartbeat as a @msg record
+    StaticJsonDocument<384> g;             // gateway heartbeat as a @msg record
     g["node_id"] = "gateway";
     g["ts"] = nowMs();
     g["uptime_s"] = (uint32_t)(millis() / 1000);
@@ -435,7 +440,11 @@ for (int i = 0; i < 2; i++)
     g["buffered"] = (uint16_t)uxQueueMessagesWaiting(rxQueue);
     g["box_A_fan"] = fanState(0);          // สถานะจริงที่ขา GPIO — re-sync ป้ายพัดลมบน dashboard ทุก 10 วิ
     g["box_B_fan"] = fanState(1);          // (AI service + dashboard อ่านฟิลด์ fan_<box> จาก gateway record อยู่แล้ว)
-    char gbuf[256];
+    g["rx_ok"] = rxOk;                     // แพ็กเก็ตที่รับ (ซ้ำ) — กรอกแถว "Packets received" บน dashboard
+    g["rx_dup"] = rxDup;
+    if (tA > -100) g["box_A_temp_ref"] = round(tA * 10) / 10.0;   // DS18B20 อ้างอิงในตู้ (มีใน shadow อยู่แล้ว ส่งขึ้น @msg ด้วย)
+    if (tB > -100) g["box_B_temp_ref"] = round(tB * 10) / 10.0;
+    char gbuf[320];
     size_t gn = serializeJson(g, gbuf, sizeof(gbuf));
     if (mqtt.connected()) mqtt.publish(TOPIC_DATA, (const uint8_t *)gbuf, gn);
   }
