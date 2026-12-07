@@ -30,6 +30,12 @@ TLS: NETPIE signs with a private CA it does not send → both gateway and Python
 of NETPIE's certificates (`NETPIE_CERT_SHA256_LIST`). mqtt.netpie.io is load-balanced and the two backends have
 different certificates, so the list has 2 entries (checked 2026-11-10).
 
+**2026-12-07 update:** port 1884 became unreachable from our networks (TCP timeout from both the Pi and the dev
+host, all backends), which crash-looped `lensguard-ai` and took the dashboard down. The broker also serves TLS
+MQTT on **8883** with a public-CA certificate (`CN=*.netpie.io`, proper SAN), so the Python tools now default to
+8883 with standard verification (no pinning); override with `NETPIE_MQTT_PORT` env var or `--port`. The gateway
+firmware still pins 1884 and keeps working from its own network — revisit after a bench test.
+
 ### 2a. `@msg/lensguard/data` — one full record per message (AI service subscribes)
 ```json
 {"node_id":"box_A","seq":1042,"boot":51234,"ts":1762750000123,"temp":28.4,"rh":52.1,"valid":1,"door":0,"reason":0,"tries":1}
